@@ -1,7 +1,8 @@
 const mockGetBucket = jest.fn();
 jest.mock('../src/firebase', () => ({ getBucket: mockGetBucket }));
 
-const { uploadImage, listImages, deleteImage } = require('../src/services/uploadService');
+const sharp = require('sharp');
+const { uploadImage, listImages, deleteImage, MAX_IMAGE_WIDTH, CACHE_CONTROL } = require('../src/services/uploadService');
 
 afterEach(() => jest.clearAllMocks());
 
@@ -24,20 +25,63 @@ function buildFakeBucket({ files = [] } = {}) {
   return { bucket, savedFiles };
 }
 
+function savedCall(bucket) {
+  const fileArg = bucket.file.mock.calls[0][0];
+  const [buffer, options] = bucket.file(fileArg).save.mock.calls[0];
+  return { fileArg, buffer, options };
+}
+
 describe('uploadImage', () => {
-  it('saves the file publicly under uploads/ and returns its public URL', async () => {
+  it('resizes a large JPEG to WebP with long-lived cache and returns its public URL', async () => {
     const { bucket } = buildFakeBucket();
     mockGetBucket.mockReturnValue(bucket);
+    const big = await sharp({ create: { width: 3000, height: 2000, channels: 3, background: '#336699' } }).jpeg().toBuffer();
 
-    const url = await uploadImage({ originalname: 'photo.JPG', mimetype: 'image/jpeg', buffer: Buffer.from('x') });
+    const url = await uploadImage({ originalname: 'photo.JPG', mimetype: 'image/jpeg', buffer: big });
 
-    expect(url).toMatch(/^https:\/\/storage\.googleapis\.com\/test-bucket\.firebasestorage\.app\/uploads\/.+\.jpg$/);
-    const fileArg = bucket.file.mock.calls[0][0];
-    const fakeFile = bucket.file(fileArg);
-    expect(fakeFile.save).toHaveBeenCalledWith(
-      expect.any(Buffer),
-      expect.objectContaining({ public: true, metadata: { contentType: 'image/jpeg' } })
-    );
+    expect(url).toMatch(/^https:\/\/storage\.googleapis\.com\/test-bucket\.firebasestorage\.app\/uploads\/.+\.webp$/);
+    const { buffer, options } = savedCall(bucket);
+    expect(options).toEqual({ public: true, metadata: { contentType: 'image/webp', cacheControl: CACHE_CONTROL } });
+    const meta = await sharp(buffer).metadata();
+    expect(meta.format).toBe('webp');
+    expect(meta.width).toBe(MAX_IMAGE_WIDTH);
+    expect(meta.height).toBe(Math.round((MAX_IMAGE_WIDTH * 2000) / 3000));
+  });
+
+  it('never upscales a small image', async () => {
+    const { bucket } = buildFakeBucket();
+    mockGetBucket.mockReturnValue(bucket);
+    const small = await sharp({ create: { width: 400, height: 300, channels: 4, background: '#ffffff00' } }).png().toBuffer();
+
+    await uploadImage({ originalname: 'icon.png', mimetype: 'image/png', buffer: small });
+
+    const meta = await sharp(savedCall(bucket).buffer).metadata();
+    expect(meta.width).toBe(400);
+  });
+
+  it('keeps GIFs untouched so animations survive', async () => {
+    const { bucket } = buildFakeBucket();
+    mockGetBucket.mockReturnValue(bucket);
+    const gif = Buffer.from('GIF89a-fake');
+
+    const url = await uploadImage({ originalname: 'anim.gif', mimetype: 'image/gif', buffer: gif });
+
+    expect(url).toMatch(/\.gif$/);
+    const { buffer, options } = savedCall(bucket);
+    expect(buffer).toBe(gif);
+    expect(options.metadata).toEqual({ contentType: 'image/gif', cacheControl: CACHE_CONTROL });
+  });
+
+  it('stores the original when the image cannot be decoded', async () => {
+    const { bucket } = buildFakeBucket();
+    mockGetBucket.mockReturnValue(bucket);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const url = await uploadImage({ originalname: 'broken.JPG', mimetype: 'image/jpeg', buffer: Buffer.from('x') });
+
+    expect(url).toMatch(/\.jpg$/);
+    expect(savedCall(bucket).options.metadata.contentType).toBe('image/jpeg');
+    warn.mockRestore();
   });
 });
 
