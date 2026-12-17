@@ -146,11 +146,15 @@ uploads, not public post content, so it's gated too (unlike `GET /posts`).
 | `DELETE` | `/uploads/:name`  | Delete an image (`:name` is just the filename, e.g. `169...-a1b2.jpg`, not a full path) |
 
 `POST /uploads` accepts a single image as `multipart/form-data` under the field name `image`
-(JPEG, PNG, GIF, or WEBP — up to 5MB). The image is saved to Firebase Storage under `uploads/`,
-made publicly readable, and the response is its public URL:
+(JPEG, PNG, GIF, or WEBP — up to 5MB). Before saving, JPEG/PNG/WEBP images are resized to at
+most 1600px wide (never upscaled) and re-encoded as WebP (quality 80); GIFs are stored as-is so
+animations survive, and an image that can't be decoded is stored untouched. The image is saved to
+Firebase Storage under `uploads/` with `Cache-Control: public, max-age=31536000, immutable`
+(filenames are unique and never overwritten), made publicly readable, and the response is its
+public URL:
 
 ```json
-{ "url": "https://storage.googleapis.com/gscandelari-cms.firebasestorage.app/uploads/1755999999999-a1b2c3d4e5f6.jpg" }
+{ "url": "https://storage.googleapis.com/gscandelari-cms.firebasestorage.app/uploads/1755999999999-a1b2c3d4e5f6.webp" }
 ```
 
 `GET /uploads` returns every image in that same shape plus metadata, newest first:
